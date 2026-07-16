@@ -1,80 +1,84 @@
 import 'package:flutter/material.dart';
 import 'package:mqtt_client/mqtt_client.dart';
 import 'package:mqtt_client/mqtt_server_client.dart';
+import 'package:http/http.dart' as http;
 import 'dart:convert';
-import 'dart:async';
 
 void main() {
-  runApp(MyApp());
+  runApp(const MyApp());
 }
 
 class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'IoT MQTT Controller',
+      title: 'Remidi IoT Dashboard',
       theme: ThemeData(
-        primarySwatch: Colors.blue,
+        primarySwatch: Colors.teal,
         visualDensity: VisualDensity.adaptivePlatformDensity,
+        scaffoldBackgroundColor: Colors.grey[100],
       ),
-      home: IoTControllerPage(),
+      home: const DashboardPage(),
     );
   }
 }
 
-class IoTControllerPage extends StatefulWidget {
+class DashboardPage extends StatefulWidget {
+  const DashboardPage({super.key});
+
   @override
-  _IoTControllerPageState createState() => _IoTControllerPageState();
+  _DashboardPageState createState() => _DashboardPageState();
 }
 
-class _IoTControllerPageState extends State<IoTControllerPage> {
+class _DashboardPageState extends State<DashboardPage> {
   MqttServerClient? client;
   bool isConnected = false;
   String connectionStatus = 'Disconnected';
 
-  // MQTT Configuration
-  String broker = '10.228.242.153'; // Ganti dengan broker Anda
-  int port = 1883;
-  String clientId = 'flutter_client_${DateTime.now().millisecondsSinceEpoch}';
-
-  // Topics
-  String ledTopic = 'esp32/led';
-  String led2Topic = 'esp32/led2';
-  String sensorTopic = 'esp32/sensor';
-  String statusTopic = 'esp32/status';
-
-  // Device States
-  bool ledState = false;
-  bool led2State = false;
-  double temperature = 0.0;
-  double humidity = 0.0;
-  String deviceStatus = 'Offline';
+  // Config State
+  String clientId = 'flutter_client_';
 
   // Controllers
   TextEditingController brokerController = TextEditingController();
-  TextEditingController topicController = TextEditingController();
+  TextEditingController usernameController = TextEditingController();
+  TextEditingController passwordController = TextEditingController();
+  TextEditingController nimController = TextEditingController();
+  TextEditingController firebaseController = TextEditingController();
+
+  // Topics
+  String get topicSuhu => 'REMIDI24-IOT/${nimController.text}/SUHU';
+  String get topicKelembapan => 'REMIDI24-IOT/${nimController.text}/KELEMBAPAN';
+
+  // Data State
+  String temperature = '0.0';
+  String humidity = '0.0';
+  bool isPublishing = false; // Status Firebase lokal
 
   @override
   void initState() {
     super.initState();
-    brokerController.text = broker;
-    setupMqttClient();
+    clientId = 'flutter_client_${DateTime.now().millisecondsSinceEpoch}';
+    
+    // Default values as per your ID
+    brokerController.text = 'YOUR_MQTT_SERVER_IP';
+    firebaseController.text = 'http://YOUR_FIREBASE_URL/REMIDI24-IOT/Status.json';
+    usernameController.text = 'remidi25_cezar'; 
+    passwordController.text = 'remidi25_cezar';
+    nimController.text = '4.33.24.2.05';
   }
 
   void setupMqttClient() {
-    client = MqttServerClient(broker, clientId);
-    client!.port = port;
-    client!.logging(
-      on: true,
-    ); // Mengaktifkan log MQTT di console untuk debugging
+    client = MqttServerClient(brokerController.text, clientId);
+    client!.port = 1883;
+    client!.logging(on: true);
     client!.keepAlivePeriod = 30;
     client!.onDisconnected = onDisconnected;
     client!.onSubscribed = onSubscribed;
 
     final connMess = MqttConnectMessage()
         .withClientIdentifier(clientId)
-        .withWillTopic('clients/flutter')
-        .withWillMessage('Flutter client disconnected')
         .startClean()
         .withWillQos(MqttQos.atLeastOnce);
 
@@ -82,16 +86,27 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
   }
 
   Future<void> connectToMqtt() async {
+    if (nimController.text.isEmpty ||
+        usernameController.text.isEmpty ||
+        passwordController.text.isEmpty ||
+        brokerController.text.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Semua field MQTT harus diisi!')),
+      );
+      return;
+    }
+
     setState(() {
       connectionStatus = 'Connecting...';
     });
 
-    // Selalu setup ulang client saat tombol connect ditekan agar IP terbaru dari TextField digunakan
     setupMqttClient();
 
     try {
-      // Tambahkan username dan password agar diizinkan subscribe oleh Mosquitto broker
-      final status = await client!.connect('cedar', '12345678');
+      final status = await client!.connect(
+        usernameController.text,
+        passwordController.text,
+      );
 
       if (status?.state == MqttConnectionState.connected) {
         setState(() {
@@ -99,7 +114,7 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
           isConnected = true;
         });
 
-        // Harus Listen terlebih dahulu sebelum Subscribe agar tidak ada pesan yang terlewat
+        // Listen for updates
         client!.updates!.listen((List<MqttReceivedMessage<MqttMessage?>>? c) {
           final recMess = c![0].payload as MqttPublishMessage;
           final message = MqttPublishPayload.bytesToStringAsString(
@@ -109,9 +124,9 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
           handleIncomingMessage(c[0].topic, message);
         });
 
-        // Setelah Listen terpasang, barulah Subscribe ke topik
-        client!.subscribe(sensorTopic, MqttQos.atMostOnce);
-        client!.subscribe(statusTopic, MqttQos.atMostOnce);
+        // Subscribe to topics
+        client!.subscribe(topicSuhu, MqttQos.atMostOnce);
+        client!.subscribe(topicKelembapan, MqttQos.atMostOnce);
 
         print('Connected to MQTT broker and Subscribed to topics!');
       } else {
@@ -135,7 +150,6 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
     setState(() {
       connectionStatus = 'Disconnected';
       isConnected = false;
-      deviceStatus = 'Offline';
     });
     print('Disconnected from MQTT broker');
   }
@@ -148,315 +162,348 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
     print('Received message: $message from topic: $topic');
 
     setState(() {
-      if (topic == sensorTopic) {
-        try {
-          final data = json.decode(message);
-          temperature = (data['temperature'] as num?)?.toDouble() ?? 0.0;
-          humidity = (data['humidity'] as num?)?.toDouble() ?? 0.0;
-        } catch (e) {
-          print('Error parsing sensor data: $e');
-        }
-      } else if (topic == statusTopic) {
-        try {
-          final data = json.decode(message);
-          deviceStatus = data['status'] ?? message;
-        } catch (e) {
-          deviceStatus = message;
-        }
-
-        // Memastikan format huruf (misal "online" menjadi "Online") agar UI mendeteksinya dengan benar
-        if (deviceStatus.isNotEmpty) {
-          deviceStatus =
-              deviceStatus[0].toUpperCase() +
-              deviceStatus.substring(1).toLowerCase();
-        }
+      if (topic == topicSuhu) {
+        temperature = message;
+      } else if (topic == topicKelembapan) {
+        humidity = message;
       }
     });
   }
 
-  void publishMessage(String topic, String message) {
-    if (isConnected) {
-      final builder = MqttClientPayloadBuilder();
-      builder.addString(message);
-      client!.publishMessage(topic, MqttQos.exactlyOnce, builder.payload!);
-      print('Published message: $message to topic: $topic');
+  // Update status ke Firebase menggunakan HTTP PUT
+  Future<void> updateFirebaseStatus(int status) async {
+    if (firebaseController.text.isEmpty || firebaseController.text == 'http://YOUR_FIREBASE_URL/REMIDI24-IOT/Status.json') {
+       ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Silakan isi URL Firebase terlebih dahulu!')),
+      );
+      return;
+    }
+
+    try {
+      final response = await http.put(
+        Uri.parse(firebaseController.text),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(status),
+      );
+
+      if (response.statusCode == 200) {
+        setState(() {
+          isPublishing = (status == 1);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(status == 1 ? 'Data NodeMCU Dihidupkan (1)' : 'Data NodeMCU Dimatikan (0)'),
+            backgroundColor: status == 1 ? Colors.green : Colors.red,
+          ),
+        );
+      } else {
+        print('Error Firebase: ${response.statusCode}');
+      }
+    } catch (e) {
+      print('Error HTTP Firebase: $e');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghubungi Firebase: $e')),
+      );
     }
   }
 
-  void toggleLED() {
-    ledState = !ledState;
-    final message = json.encode({'led': ledState});
-    publishMessage(ledTopic, message);
-    setState(() {});
-  }
-
-  void toggleLED2() {
-    led2State = !led2State;
-    final message = json.encode({'led2': led2State});
-    publishMessage(led2Topic, message);
-    setState(() {});
-  }
-
   void disconnect() {
-    client!.disconnect();
+    client?.disconnect();
   }
 
   @override
   void dispose() {
     client?.disconnect();
     brokerController.dispose();
-    topicController.dispose();
+    usernameController.dispose();
+    passwordController.dispose();
+    nimController.dispose();
+    firebaseController.dispose();
     super.dispose();
   }
 
   @override
-  @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.grey[50],
       appBar: AppBar(
-        elevation: 0,
-        backgroundColor: Colors.transparent,
-        flexibleSpace: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Colors.blue[800]!, Colors.blue[400]!],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.only(
-              bottomLeft: Radius.circular(30),
-              bottomRight: Radius.circular(30),
-            ),
-          ),
-        ),
-        title: Text(
-          'IoT Smart Home',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            letterSpacing: 1.2,
-          ),
+        title: const Text(
+          'Remidi 2025-3 Dashboard',
+          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
         ),
         centerTitle: true,
+        flexibleSpace: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(colors: [Colors.teal, Colors.teal[800]!]),
+          ),
+        ),
+        elevation: 0,
       ),
       body: SingleChildScrollView(
-        physics: BouncingScrollPhysics(),
         child: Padding(
-          padding: EdgeInsets.all(20.0),
+          padding: const EdgeInsets.all(16.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // --- Status Banner ---
-              AnimatedContainer(
-                duration: Duration(milliseconds: 300),
-                padding: EdgeInsets.symmetric(vertical: 12, horizontal: 20),
-                decoration: BoxDecoration(
-                  color: isConnected ? Colors.green[50] : Colors.red[50],
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: isConnected ? Colors.green[200]! : Colors.red[200]!,
-                  ),
+              // Connection Status Card
+              Card(
+                elevation: 4,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
                 ),
-                child: Row(
-                  children: [
-                    Icon(
-                      isConnected ? Icons.wifi : Icons.wifi_off,
-                      color: isConnected ? Colors.green[600] : Colors.red[600],
-                    ),
-                    SizedBox(width: 15),
-                    Expanded(
-                      child: Column(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isConnected ? Icons.cloud_done : Icons.cloud_off,
+                        color: isConnected ? Colors.green : Colors.red,
+                        size: 32,
+                      ),
+                      const SizedBox(width: 16),
+                      Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Broker Status',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey[600],
-                            ),
+                            'Status MQTT Broker',
+                            style: TextStyle(color: Colors.grey[600]),
                           ),
                           Text(
                             connectionStatus,
                             style: TextStyle(
-                              fontSize: 16,
+                              fontSize: 18,
                               fontWeight: FontWeight.bold,
-                              color: isConnected ? Colors.green[700] : Colors.red[700],
+                              color: isConnected ? Colors.green : Colors.red,
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    Container(
-                      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: deviceStatus == 'Online' ? Colors.green[500] : Colors.red[500],
-                        borderRadius: BorderRadius.circular(20),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // Configuration Form
+              Card(
+                elevation: 4,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Konfigurasi MQTT & Identitas',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                      child: Row(
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: brokerController,
+                        decoration: const InputDecoration(
+                          labelText: 'MQTT Broker IP',
+                          border: OutlineInputBorder(),
+                          prefixIcon: Icon(Icons.router),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
                         children: [
-                          Icon(Icons.memory, size: 14, color: Colors.white),
-                          SizedBox(width: 5),
-                          Text(
-                            deviceStatus.isEmpty ? 'Offline' : deviceStatus,
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
+                          Expanded(
+                            child: TextField(
+                              controller: nimController,
+                              decoration: const InputDecoration(
+                                labelText: 'NIM',
+                                border: OutlineInputBorder(),
+                                prefixIcon: Icon(Icons.badge),
+                              ),
                             ),
                           ),
                         ],
                       ),
-                    )
-                  ],
-                ),
-              ),
-              SizedBox(height: 25),
-
-              // --- Connection Config ---
-              _buildSectionTitle('Network Config'),
-              SizedBox(height: 10),
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.05),
-                      blurRadius: 10,
-                      offset: Offset(0, 5),
-                    )
-                  ],
-                ),
-                padding: EdgeInsets.all(20),
-                child: Column(
-                  children: [
-                    TextField(
-                      controller: brokerController,
-                      decoration: InputDecoration(
-                        labelText: 'MQTT Broker IP',
-                        prefixIcon: Icon(Icons.dns, color: Colors.blue[300]),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(15),
-                          borderSide: BorderSide(color: Colors.grey[300]!),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(15),
-                          borderSide: BorderSide(color: Colors.grey[300]!),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(15),
-                          borderSide: BorderSide(color: Colors.blue),
-                        ),
-                        filled: true,
-                        fillColor: Colors.grey[50],
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: usernameController,
+                              decoration: const InputDecoration(
+                                labelText: 'Username MQTT',
+                                border: OutlineInputBorder(),
+                                prefixIcon: Icon(Icons.person),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: passwordController,
+                              obscureText: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Password MQTT',
+                                border: OutlineInputBorder(),
+                                prefixIcon: Icon(Icons.lock),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      onChanged: (value) => broker = value,
-                    ),
-                    SizedBox(height: 15),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: isConnected ? null : connectToMqtt,
-                            icon: Icon(Icons.link),
-                            label: Text('Connect'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.blue[600],
-                              padding: EdgeInsets.symmetric(vertical: 15),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(15),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton(
+                              onPressed: isConnected ? null : connectToMqtt,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.teal,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 16,
+                                ),
                               ),
-                              elevation: 0,
+                              child: const Text(
+                                'CONNECT',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: isConnected ? disconnect : null,
-                            icon: Icon(Icons.link_off),
-                            label: Text('Disconnect'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.red[400],
-                              padding: EdgeInsets.symmetric(vertical: 15),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(15),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ElevatedButton(
+                              onPressed: isConnected ? disconnect : null,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.redAccent,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 16,
+                                ),
                               ),
-                              elevation: 0,
+                              child: const Text(
+                                'DISCONNECT',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ],
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
+              const SizedBox(height: 16),
 
-              SizedBox(height: 25),
-
-              // --- Sensor Data ---
-              _buildSectionTitle('Live Environment'),
-              SizedBox(height: 10),
+              // Sensor Data Grid
+              Text(
+                'Data Sensor dari MQTT',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey[800],
+                ),
+              ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
-                    child: _buildSensorCard(
-                      title: 'Temperature',
-                      value: '${temperature.toStringAsFixed(1)}',
-                      unit: '°C',
-                      icon: Icons.thermostat,
-                      gradientColors: [Colors.orange[400]!, Colors.red[400]!],
+                    child: _buildDataCard(
+                      'Suhu',
+                      temperature,
+                      '°C',
+                      Icons.thermostat,
+                      Colors.orange,
                     ),
                   ),
-                  SizedBox(width: 15),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: _buildSensorCard(
-                      title: 'Humidity',
-                      value: '${humidity.toStringAsFixed(1)}',
-                      unit: '%',
-                      icon: Icons.water_drop,
-                      gradientColors: [Colors.blue[400]!, Colors.cyan[400]!],
+                    child: _buildDataCard(
+                      'Kelembapan',
+                      humidity,
+                      '%',
+                      Icons.water_drop,
+                      Colors.blue,
                     ),
                   ),
                 ],
               ),
+              const SizedBox(height: 24),
 
-              SizedBox(height: 25),
-
-              // --- Control Section ---
-              _buildSectionTitle('Device Controls'),
-              SizedBox(height: 10),
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.05),
-                      blurRadius: 10,
-                      offset: Offset(0, 5),
-                    )
-                  ],
-                ),
-                child: Column(
-                  children: [
-                    _buildDeviceTile(
-                      title: 'Main Light (LED 1)',
-                      state: ledState,
-                      onChanged: isConnected ? (val) => toggleLED() : null,
-                      activeColor: Colors.amber,
-                    ),
-                    Divider(height: 1, indent: 20, endIndent: 20),
-                    _buildDeviceTile(
-                      title: 'Accent Light (LED 2)',
-                      state: led2State,
-                      onChanged: isConnected ? (val) => toggleLED2() : null,
-                      activeColor: Colors.purple[400]!,
-                    ),
-                  ],
+              // Control Panel
+              Text(
+                'Kontrol Data Firebase (REMIDI24-IOT/Status)',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey[800],
                 ),
               ),
-              SizedBox(height: 40),
+              const SizedBox(height: 8),
+              Card(
+                elevation: 4,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      TextField(
+                        controller: firebaseController,
+                        decoration: const InputDecoration(
+                          labelText: 'Firebase Realtime Database URL',
+                          hintText: 'http://project.firebaseio.com/REMIDI24-IOT/Status.json',
+                          border: OutlineInputBorder(),
+                          prefixIcon: Icon(Icons.link),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              icon: const Icon(Icons.play_arrow, color: Colors.white),
+                              label: const Text('START (Kirim 1)', style: TextStyle(color: Colors.white)),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green,
+                                padding: const EdgeInsets.symmetric(vertical: 16),
+                              ),
+                              onPressed: () => updateFirebaseStatus(1),
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              icon: const Icon(Icons.stop, color: Colors.white),
+                              label: const Text('STOP (Kirim 0)', style: TextStyle(color: Colors.white)),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.red,
+                                padding: const EdgeInsets.symmetric(vertical: 16),
+                              ),
+                              onPressed: () => updateFirebaseStatus(0),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Status saat ini di Aplikasi: ${isPublishing ? "START (1)" : "STOP (0)"}',
+                        style: TextStyle(
+                          color: isPublishing ? Colors.green : Colors.red,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      )
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
             ],
           ),
         ),
@@ -464,123 +511,58 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
     );
   }
 
-  Widget _buildSectionTitle(String title) {
-    return Text(
-      title,
-      style: TextStyle(
-        fontSize: 18,
-        fontWeight: FontWeight.bold,
-        color: Colors.blueGrey[800],
-        letterSpacing: 0.5,
-      ),
-    );
-  }
-
-  Widget _buildSensorCard({
-    required String title,
-    required String value,
-    required String unit,
-    required IconData icon,
-    required List<Color> gradientColors,
-  }) {
-    return Container(
-      padding: EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: gradientColors,
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: gradientColors[1].withOpacity(0.3),
-            blurRadius: 8,
-            offset: Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: Colors.white.withOpacity(0.8), size: 30),
-          SizedBox(height: 15),
-          Text(
-            title,
-            style: TextStyle(
-              color: Colors.white.withOpacity(0.9),
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          SizedBox(height: 5),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(
-                value,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 32,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              SizedBox(width: 5),
-              Text(
-                unit,
-                style: TextStyle(
-                  color: Colors.white.withOpacity(0.8),
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDeviceTile({
-    required String title,
-    required bool state,
-    required Function(bool)? onChanged,
-    required Color activeColor,
-  }) {
-    return ListTile(
-      contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-      leading: Container(
-        padding: EdgeInsets.all(10),
+  Widget _buildDataCard(
+    String title,
+    String value,
+    String unit,
+    IconData icon,
+    Color color,
+  ) {
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+      child: Container(
         decoration: BoxDecoration(
-          color: state ? activeColor.withOpacity(0.1) : Colors.grey[100],
-          shape: BoxShape.circle,
+          borderRadius: BorderRadius.circular(15),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [color.withOpacity(0.8), color],
+          ),
         ),
-        child: Icon(
-          Icons.lightbulb,
-          color: state ? activeColor : Colors.grey[400],
-          size: 28,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, color: Colors.white, size: 40),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              style: const TextStyle(color: Colors.white, fontSize: 14),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  value,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 32,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  unit,
+                  style: const TextStyle(color: Colors.white70, fontSize: 16),
+                ),
+              ],
+            ),
+          ],
         ),
-      ),
-      title: Text(
-        title,
-        style: TextStyle(
-          fontWeight: FontWeight.bold,
-          color: Colors.grey[800],
-        ),
-      ),
-      subtitle: Text(
-        state ? 'Powered ON' : 'Powered OFF',
-        style: TextStyle(
-          color: state ? activeColor : Colors.grey[500],
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-      trailing: Switch.adaptive(
-        value: state,
-        onChanged: onChanged,
-        activeColor: activeColor,
-        activeTrackColor: activeColor.withOpacity(0.3),
       ),
     );
   }
